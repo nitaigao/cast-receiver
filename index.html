@@ -1,11 +1,1009 @@
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
 <meta charset="utf-8">
-<title>TV receiver</title>
-<style>html,body{margin:0;height:100%;background:#000;color:#ddd;font:28px sans-serif}p{margin:0;padding:8% 6%}</style>
+<meta name="viewport" content="width=device-width">
+<link rel="icon" href="data:,">
+<style>
+body {
+    margin: 0;
+    padding: 64px;
+    background: #000000;
+    color: #ffffff;
+    font-family: sans-serif;
+    font-size: 40px;
+    line-height: 1.5;
+}
+#browser {
+    margin-top: 48px;
+    font-size: 20px;
+    color: #d0d0d0;
+}
+#film {
+    display: none;
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    background: #000000;
+}
+#over {
+    position: fixed;
+    left: 64px;
+    bottom: 48px;
+    font-size: 32px;
+    color: #ffffff;
+    text-shadow: 0 0 6px #000000;
+}
+</style>
 </head>
 <body>
-<p>This page is opened by a TV. The player is not published here yet.</p>
+<div id="said">Starting. If this stays, this TV's browser could not run the page.</div>
+<div id="browser"></div>
+<video id="film"></video>
+<div id="over"></div>
+<script>
+var VERSION = "v=3";
+var CHECK_PATH = "/check?";
+var SEND_PATH = "/send?";
+var TAKE_PATH = "/take";
+var HEARD_WITH_DESK = "v=3&heard=check&desk=yes";
+var SENT = "v=3&heard=send";
+var PAGE_HELLO = "v=3&hello=page";
+var DESK_HELLO = "v=3&hello=desk";
+var NAMESPACE = "urn:x-cast:blaze.cast";
+var CAST_SDK = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
+var CAST_PROTOCOL = "https:";
+var CODE_PATH = /^\/[0-9]{4}$/;
+var PRINTABLE = /^[!-~]+$/;
+var TEXT_BYTES = 4000;
+var CAST_HELD = 16;
+var MEDIA_REQUESTS = ["LOAD", "PRELOAD", "PRECACHE", "LOAD_BY_ENTITY", "RESUME_SESSION", "QUEUE_LOAD",
+    "QUEUE_INSERT", "QUEUE_UPDATE", "QUEUE_REMOVE", "QUEUE_REORDER", "QUEUE_SHUFFLE", "PLAY", "PAUSE", "STOP",
+    "SEEK", "PLAY_AGAIN", "SKIP_AD", "SET_PLAYBACK_RATE", "SET_VOLUME", "EDIT_TRACKS_INFO", "EDIT_AUDIO_TRACKS"];
+var TAKE_EVERY_MS = 1000;
+var TAKES = 30;
+var PLAY_TAKE_EVERY_MS = 500;
+var SEND_PACE_MS = 250;
+var CONNECT_MS = 60000;
+var STATUS_EVERY_MS = 1000;
+var SDP_PART = 1024;
+var SDP_PARTS = 8;
+var CANDIDATES_A_TEXT = 8;
+var BUFFER_BYTES = 50331648;
+var GRANT_BYTES = 4194304;
+var AHEAD_S = 30;
+var BEHIND_S = 30;
+var SEEK_S = 30;
+var MESSAGE_BYTES = 16384;
+var HEAD_BYTES = 2;
+var INIT = 1;
+var FRAGMENT = 2;
+var WORDS = 3;
+var LAST = 1;
+var KEY_ENTER = 13;
+var KEY_SPACE = 32;
+var KEY_LEFT = 37;
+var KEY_RIGHT = 39;
+var CHECKS = ["webrtc", "media_source", "h264", "hevc", "aac", "ac3", "eac3"];
+var WORDS_OF = {
+    webrtc: "WebRTC",
+    media_source: "Media Source",
+    h264: "H.264 picture",
+    hevc: "HEVC picture",
+    aac: "AAC sound",
+    ac3: "AC-3 sound",
+    eac3: "E-AC-3 sound"
+};
+var NAMES = {
+    h264: "H.264",
+    hevc: "HEVC",
+    aac: "AAC",
+    ac3: "AC-3",
+    eac3: "E-AC-3"
+};
+var TYPES = {
+    h264: 'video/mp4; codecs="avc1.640028"',
+    hevc: 'video/mp4; codecs="hvc1.1.6.L120.90"',
+    aac: 'audio/mp4; codecs="mp4a.40.2"',
+    ac3: 'audio/mp4; codecs="ac-3"',
+    eac3: 'audio/mp4; codecs="ec-3"'
+};
+var SAYS = {
+    connecting: "Connecting to the desk.",
+    no_path: "The TV could not reach the desk directly from this network. Nothing is playing.",
+    playing: "Playing.",
+    paused: "Paused.",
+    buffering: "Buffering.",
+    ended: "The film ended.",
+    stopped: "Stopped at the desk.",
+    failed: "The play failed at the desk.",
+    left: "The desk ended the play.",
+    unplayable: "This TV's browser could not play this film.",
+    stream: "This TV's browser cannot play this film.",
+    no_browser: "This TV's browser cannot play from the desk.",
+    waiting: "Waiting for the machine casting to this TV.",
+    sender_left: "The machine casting to this TV left before the film began.",
+    no_cast: "This TV could not load Google Cast."
+};
+var caster = {
+    context: null,
+    sender: null,
+    held: []
+};
+
+function say(text) {
+    var line = document.createElement("div");
+    line.appendChild(document.createTextNode(text));
+    document.getElementById("said").appendChild(line);
+}
+
+window.onerror = function (message, source, line) {
+    say(message + " (line " + line + ")");
+    return false;
+};
+
+function isFunction(value) {
+    return typeof value === "function";
+}
+
+function hasWebRtc() {
+    var peer = window.RTCPeerConnection || window.mozRTCPeerConnection;
+    var description = window.RTCSessionDescription || window.mozRTCSessionDescription;
+    var candidate = window.RTCIceCandidate || window.mozRTCIceCandidate;
+    if (!peer || !description || !candidate || !peer.prototype) {
+        return false;
+    }
+    return isFunction(peer.prototype.createDataChannel);
+}
+
+function hasMediaSource() {
+    var source = window.MediaSource;
+    var buffer = window.SourceBuffer;
+    var address = window.URL;
+    if (!source || !buffer || !buffer.prototype || !address) {
+        return false;
+    }
+    return isFunction(source.isTypeSupported) &&
+        isFunction(buffer.prototype.appendBuffer) &&
+        isFunction(buffer.prototype.remove) &&
+        isFunction(address.createObjectURL);
+}
+
+function takesType(type) {
+    return window.MediaSource.isTypeSupported(type) === true;
+}
+
+function plays(mediaSource, name) {
+    if (!mediaSource) {
+        return false;
+    }
+    return takesType(TYPES[name]);
+}
+
+function checked() {
+    var mediaSource = hasMediaSource();
+    var says = {
+        webrtc: hasWebRtc(),
+        media_source: mediaSource
+    };
+    var at;
+    for (at = 2; at < CHECKS.length; at += 1) {
+        says[CHECKS[at]] = plays(mediaSource, CHECKS[at]);
+    }
+    return says;
+}
+
+function show(says) {
+    var said = document.getElementById("said");
+    var at;
+    while (said.firstChild) {
+        said.removeChild(said.firstChild);
+    }
+    for (at = 0; at < CHECKS.length; at += 1) {
+        say(WORDS_OF[CHECKS[at]] + ": " + (says[CHECKS[at]] ? "yes" : "no"));
+    }
+    if (window.navigator && window.navigator.userAgent) {
+        document.getElementById("browser").appendChild(document.createTextNode(window.navigator.userAgent));
+    }
+}
+
+function tell(text) {
+    var said = document.getElementById("said");
+    while (said.firstChild) {
+        said.removeChild(said.firstChild);
+    }
+    say(text);
+}
+
+function ask(path, heard) {
+    var asking = new window.XMLHttpRequest();
+    asking.onreadystatechange = function () {
+        if (asking.readyState === 4) {
+            heard(asking.status === 200 ? asking.responseText : null);
+        }
+    };
+    asking.open("GET", window.location.pathname + path, true);
+    asking.send(null);
+}
+
+function castSend(text) {
+    if (caster.sender === null || text.length > TEXT_BYTES) {
+        return false;
+    }
+    try {
+        caster.context.sendCustomMessage(NAMESPACE, caster.sender, text);
+    } catch (error) {
+        return false;
+    }
+    return true;
+}
+
+function sendText(text, sent) {
+    if (caster.context === null) {
+        ask(SEND_PATH + text, function (answer) {
+            sent(answer === SENT);
+        });
+        return;
+    }
+    sent(castSend(text));
+}
+
+function takeText(taken) {
+    if (caster.context === null) {
+        ask(TAKE_PATH, taken);
+        return;
+    }
+    taken(caster.held.length > 0 ? caster.held.shift() : null);
+}
+
+function fields(text) {
+    var read = {};
+    var parts;
+    var at;
+    var field;
+    var cut;
+    if (typeof text !== "string" || text.indexOf(VERSION + "&") !== 0) {
+        return null;
+    }
+    parts = text.substring(VERSION.length + 1).split("&");
+    for (at = 0; at < parts.length; at += 1) {
+        field = parts[at];
+        cut = field.indexOf("=");
+        if (cut < 1) {
+            return null;
+        }
+        read[field.substring(0, cut)] = field.substring(cut + 1);
+    }
+    return read;
+}
+
+function unescaped(value) {
+    try {
+        return decodeURIComponent(value);
+    } catch (error) {
+        return null;
+    }
+}
+
+function megabits(bits) {
+    return (Number(bits) / 1000000).toFixed(1) + " Mbit/s";
+}
+
+function clock(seconds) {
+    var whole = Math.max(0, Math.floor(seconds));
+    var hours = Math.floor(whole / 3600);
+    var minutes = Math.floor((whole % 3600) / 60);
+    var rest = whole % 60;
+    var shown = (hours > 0 ? hours + ":" + (minutes < 10 ? "0" : "") : "") + minutes + ":";
+    return shown + (rest < 10 ? "0" : "") + rest;
+}
+
+var play = {
+    stream: null,
+    length_s: null,
+    outbox: [],
+    sending: false,
+    taking: false,
+    over: false,
+    answer: [],
+    answered: false,
+    waiting: [],
+    peer: null,
+    channel: null,
+    mid: null,
+    candidates: [],
+    source: null,
+    buffer: null,
+    queue: [],
+    parts: [],
+    partsBytes: 0,
+    appended: [],
+    granted: 0,
+    received: 0,
+    seeking: false,
+    started: false,
+    allSent: false,
+    from_s: 0,
+    last: null,
+    ticking: null,
+    endWords: null
+};
+
+function endWith(words) {
+    if (play.over) {
+        return;
+    }
+    play.over = true;
+    play.endWords = words;
+    if (play.ticking !== null) {
+        window.clearInterval(play.ticking);
+        play.ticking = null;
+    }
+    tell(words);
+}
+
+function unplayable() {
+    if (play.over) {
+        return;
+    }
+    if (play.channel && play.channel.readyState === "open") {
+        play.channel.send(VERSION + "&unplayable=yes");
+    }
+    endWith(SAYS.unplayable);
+}
+
+function endWords(read) {
+    var named = NAMES[read.name] || read.name || "";
+    if (read.end === "picture") {
+        return "This TV's browser cannot play this film's picture (" + named + ").";
+    }
+    if (read.end === "sound") {
+        return "This TV's browser cannot play this film's sound (" + named + ").";
+    }
+    if (read.end === "too_slow") {
+        return "This film is too heavy for this line: it carried " + megabits(read.carried) +
+            ", the film needs " + megabits(read.needs) + ".";
+    }
+    return SAYS[read.end] || SAYS.failed;
+}
+
+function sendNext() {
+    var text;
+    if (play.sending || play.outbox.length === 0) {
+        return;
+    }
+    text = play.outbox.shift();
+    play.sending = true;
+    sendText(text, function (sent) {
+        play.sending = false;
+        if (!sent) {
+            if (!play.over && !play.channel) {
+                endWith("The desk did not answer.");
+            }
+            return;
+        }
+        window.setTimeout(sendNext, SEND_PACE_MS);
+    });
+}
+
+function post(text) {
+    play.outbox.push(text);
+    sendNext();
+}
+
+function postCandidates() {
+    var batch;
+    var at;
+    while (play.candidates.length > 0) {
+        batch = play.candidates.splice(0, CANDIDATES_A_TEXT);
+        for (at = 0; at < batch.length; at += 1) {
+            batch[at] = encodeURIComponent(batch[at]);
+        }
+        post(VERSION + "&candidates=" + batch.join(","));
+    }
+}
+
+function takeForPlay() {
+    if (play.over || play.taking) {
+        return;
+    }
+    play.taking = true;
+    takeText(function (text) {
+        play.taking = false;
+        if (text) {
+            heardFromDesk(text);
+        }
+        if (!play.over && !(play.channel && play.channel.readyState === "open")) {
+            window.setTimeout(takeForPlay, text ? SEND_PACE_MS : PLAY_TAKE_EVERY_MS);
+        }
+    });
+}
+
+function heardFromDesk(text) {
+    var read = fields(text);
+    if (!read) {
+        return;
+    }
+    if (read.play !== undefined) {
+        return startPlay(read);
+    }
+    if (read.answer !== undefined) {
+        return answerPart(read);
+    }
+    if (read.candidates !== undefined) {
+        return deskCandidates(read.candidates);
+    }
+    if (read.end !== undefined) {
+        endWith(endWords(read));
+    }
+}
+
+function startPlay(read) {
+    var stream = unescaped(read.play);
+    var picture = unescaped(read.picture);
+    var sound = unescaped(read.sound);
+    var takes;
+    var picturing;
+    var sounding;
+    if (play.stream !== null) {
+        return;
+    }
+    takes = takesType(stream);
+    picturing = takesType(picture);
+    sounding = takesType(sound);
+    play.stream = stream;
+    play.length_s = read.length === "unread" ? null : Number(read.length) / 1000;
+    post(VERSION + "&takes=" + (takes ? "yes" : "no") + "&picture=" + (picturing ? "yes" : "no") +
+        "&sound=" + (sounding ? "yes" : "no"));
+    if (!takes || !picturing || !sounding) {
+        return;
+    }
+    tell(SAYS.connecting);
+    offer(unescaped(read.stun));
+}
+
+function failed() {
+    if (!play.over) {
+        endWith(SAYS.failed);
+    }
+}
+
+function offer(stun) {
+    var Peer = window.RTCPeerConnection || window.mozRTCPeerConnection;
+    var Description = window.RTCSessionDescription || window.mozRTCSessionDescription;
+    play.peer = new Peer({ iceServers: [{ urls: stun }] });
+    play.channel = play.peer.createDataChannel("film", { ordered: true });
+    play.channel.binaryType = "arraybuffer";
+    play.channel.onopen = opened;
+    play.channel.onmessage = heardOnChannel;
+    play.channel.onclose = closed;
+    play.peer.onicecandidate = function (event) {
+        if (event.candidate && event.candidate.candidate) {
+            play.candidates.push(event.candidate.candidate);
+            if (play.answered) {
+                window.setTimeout(postCandidates, SEND_PACE_MS);
+            }
+        }
+    };
+    play.peer.oniceconnectionstatechange = function () {
+        if (play.peer.iceConnectionState === "failed" && !play.over) {
+            endWith(SAYS.no_path);
+        }
+    };
+    play.peer.createOffer(function (made) {
+        play.peer.setLocalDescription(new Description(made), function () {
+            sendOffer(made.sdp);
+        }, failed);
+    }, failed);
+    window.setTimeout(function () {
+        if (!play.over && !(play.channel && play.channel.readyState === "open")) {
+            endWith(SAYS.no_path);
+        }
+    }, CONNECT_MS);
+}
+
+function sendOffer(sdp) {
+    var parts = [];
+    var at;
+    var mid = /a=mid:([^\r\n]+)/.exec(sdp);
+    play.mid = mid ? mid[1] : null;
+    for (at = 0; at < sdp.length; at += SDP_PART) {
+        parts.push(sdp.substring(at, at + SDP_PART));
+    }
+    if (parts.length > SDP_PARTS) {
+        return failed();
+    }
+    for (at = 0; at < parts.length; at += 1) {
+        post(VERSION + "&offer=" + (at + 1) + "&of=" + parts.length + "&sdp=" + encodeURIComponent(parts[at]));
+    }
+}
+
+function answerPart(read) {
+    var Description = window.RTCSessionDescription || window.mozRTCSessionDescription;
+    var at = Number(read.answer);
+    var count = Number(read.of);
+    var part = unescaped(read.sdp);
+    if (play.answered || part === null || at !== play.answer.length + 1 || at > count) {
+        return;
+    }
+    play.answer.push(part);
+    if (at < count) {
+        return;
+    }
+    play.answered = true;
+    play.peer.setRemoteDescription(new Description({ type: "answer", sdp: play.answer.join("") }), function () {
+        var waiting = play.waiting;
+        var index;
+        play.waiting = [];
+        for (index = 0; index < waiting.length; index += 1) {
+            addCandidate(waiting[index]);
+        }
+        postCandidates();
+    }, failed);
+}
+
+function addCandidate(text) {
+    var Candidate = window.RTCIceCandidate || window.mozRTCIceCandidate;
+    var candidate = new Candidate({ candidate: text, sdpMid: play.mid, sdpMLineIndex: 0 });
+    play.peer.addIceCandidate(candidate, function () {
+        return true;
+    }, function () {
+        return false;
+    });
+}
+
+function deskCandidates(list) {
+    var each = list.split(",");
+    var at;
+    var text;
+    for (at = 0; at < each.length; at += 1) {
+        text = unescaped(each[at]);
+        if (text === null) {
+            continue;
+        }
+        if (play.answered && play.peer.remoteDescription) {
+            addCandidate(text);
+        } else {
+            play.waiting.push(text);
+        }
+    }
+}
+
+function film() {
+    return document.getElementById("film");
+}
+
+function opened() {
+    var video = film();
+    play.outbox = [];
+    play.source = new window.MediaSource();
+    play.source.addEventListener("sourceopen", function () {
+        try {
+            play.buffer = play.source.addSourceBuffer(play.stream);
+        } catch (error) {
+            return unplayable();
+        }
+        play.buffer.addEventListener("updateend", appendedOne);
+        play.buffer.addEventListener("error", unplayable);
+        pump();
+        grant();
+    });
+    video.addEventListener("error", unplayable);
+    video.src = window.URL.createObjectURL(play.source);
+    video.style.display = "block";
+    video.addEventListener("ended", function () {
+        if (play.channel && play.channel.readyState === "open") {
+            play.channel.send(VERSION + "&ended=yes");
+        }
+        endWith(SAYS.ended);
+    });
+    tell(SAYS.buffering);
+    play.ticking = window.setInterval(status, STATUS_EVERY_MS);
+    document.addEventListener("keydown", keyed);
+}
+
+function closed() {
+    if (!play.over) {
+        endWith(SAYS.left);
+    }
+}
+
+function words(bytes) {
+    var text = "";
+    var at;
+    for (at = HEAD_BYTES; at < bytes.length; at += 1) {
+        text += String.fromCharCode(bytes[at]);
+    }
+    return text;
+}
+
+function heardOnChannel(event) {
+    var bytes = new Uint8Array(event.data);
+    var kind = bytes[0];
+    if (kind === WORDS) {
+        return deskWords(fields(words(bytes)));
+    }
+    if (kind !== INIT && kind !== FRAGMENT) {
+        return;
+    }
+    play.received += bytes.length - HEAD_BYTES;
+    if (play.seeking) {
+        return;
+    }
+    play.parts.push(bytes.subarray(HEAD_BYTES));
+    play.partsBytes += bytes.length - HEAD_BYTES;
+    if (bytes[1] === LAST) {
+        play.queue.push({ kind: kind, piece: joined(play.parts, play.partsBytes) });
+        play.parts = [];
+        play.partsBytes = 0;
+        pump();
+    }
+}
+
+function joined(parts, length) {
+    var piece = new Uint8Array(length);
+    var at = 0;
+    var index;
+    for (index = 0; index < parts.length; index += 1) {
+        piece.set(parts[index], at);
+        at += parts[index].length;
+    }
+    return piece;
+}
+
+function deskWords(read) {
+    if (!read) {
+        return;
+    }
+    if (read.from !== undefined) {
+        return restart(Number(read.from) / 1000);
+    }
+    if (read.sent === "all") {
+        play.allSent = true;
+        return pump();
+    }
+    if (read.pause !== undefined) {
+        return paused(read.pause === "yes");
+    }
+    if (read.end !== undefined) {
+        endWith(endWords(read));
+    }
+}
+
+function restart(from_s) {
+    play.seeking = false;
+    play.queue = [];
+    play.parts = [];
+    play.partsBytes = 0;
+    play.appended = [];
+    play.granted = 0;
+    play.received = 0;
+    play.started = false;
+    play.allSent = false;
+    play.from_s = from_s;
+    play.last = null;
+    if (play.buffer && play.buffer.updating) {
+        play.buffer.abort();
+    }
+    if (play.buffer && play.buffer.buffered.length > 0) {
+        play.buffer.remove(play.buffer.buffered.start(0), play.buffer.buffered.end(play.buffer.buffered.length - 1));
+    }
+    grant();
+}
+
+function pump() {
+    var next;
+    if (!play.buffer || play.buffer.updating) {
+        return;
+    }
+    if (play.queue.length === 0) {
+        if (play.allSent && play.source.readyState === "open") {
+            play.source.endOfStream();
+        }
+        return;
+    }
+    next = play.queue[0];
+    try {
+        play.buffer.appendBuffer(next.piece);
+        play.queue.shift();
+        play.last = next;
+    } catch (error) {
+        if (error && error.name === "QuotaExceededError") {
+            trim(0);
+            return;
+        }
+        unplayable();
+    }
+}
+
+function appendedOne() {
+    var video = film();
+    var ranges = play.buffer.buffered;
+    if (play.last && ranges.length > 0) {
+        play.appended.push({ end: ranges.end(ranges.length - 1), bytes: play.last.piece.length });
+        if (!play.started && play.last.kind === FRAGMENT) {
+            play.started = true;
+            video.currentTime = ranges.start(0);
+            video.play();
+        }
+    }
+    play.last = null;
+    trim(BEHIND_S);
+    pump();
+    grant();
+}
+
+function trim(behind) {
+    var video = film();
+    var ranges;
+    var kept = [];
+    var at;
+    if (!play.buffer || play.buffer.updating) {
+        return;
+    }
+    ranges = play.buffer.buffered;
+    if (ranges.length > 0 && video.currentTime - behind > ranges.start(0) + 1) {
+        play.buffer.remove(ranges.start(0), video.currentTime - behind);
+    }
+    for (at = 0; at < play.appended.length; at += 1) {
+        if (play.appended[at].end > video.currentTime - behind) {
+            kept.push(play.appended[at]);
+        }
+    }
+    play.appended = kept;
+}
+
+function aheadSeconds() {
+    var video = film();
+    var ranges = play.buffer ? play.buffer.buffered : null;
+    var at;
+    if (!ranges || ranges.length === 0) {
+        return 0;
+    }
+    for (at = 0; at < ranges.length; at += 1) {
+        if (video.currentTime >= ranges.start(at) - 0.5 && video.currentTime <= ranges.end(at)) {
+            return ranges.end(at) - Math.max(video.currentTime, ranges.start(at));
+        }
+    }
+    return 0;
+}
+
+function aheadBytes() {
+    var video = film();
+    var held = play.partsBytes;
+    var at;
+    for (at = 0; at < play.queue.length; at += 1) {
+        held += play.queue[at].piece.length;
+    }
+    for (at = 0; at < play.appended.length; at += 1) {
+        if (play.appended[at].end > video.currentTime) {
+            held += play.appended[at].bytes;
+        }
+    }
+    return held;
+}
+
+function grant() {
+    var outstanding = play.granted - play.received;
+    var room = BUFFER_BYTES - aheadBytes() - outstanding;
+    if (play.over || play.seeking || !play.channel || play.channel.readyState !== "open") {
+        return;
+    }
+    if (aheadSeconds() >= AHEAD_S || outstanding >= GRANT_BYTES || room < GRANT_BYTES) {
+        return;
+    }
+    play.granted += GRANT_BYTES;
+    play.channel.send(VERSION + "&credit=" + GRANT_BYTES);
+}
+
+function status() {
+    var video = film();
+    var dry;
+    if (play.over || !play.channel || play.channel.readyState !== "open") {
+        return;
+    }
+    dry = !video.paused && !video.ended && aheadSeconds() < 0.5;
+    if (!play.started) {
+        dry = true;
+    }
+    play.channel.send(VERSION + "&at=" + Math.floor(video.currentTime * 1000) + "&paused=" +
+        (video.paused && play.started ? "yes" : "no") + "&dry=" + (dry ? "yes" : "no"));
+    grant();
+    showTime(dry);
+}
+
+function showTime(dry) {
+    var video = film();
+    var state = dry ? SAYS.buffering : (video.paused ? SAYS.paused : SAYS.playing);
+    var length = play.length_s === null ? "" : " / " + clock(play.length_s);
+    var over = document.getElementById("over");
+    while (over.firstChild) {
+        over.removeChild(over.firstChild);
+    }
+    over.appendChild(document.createTextNode(state + " " + clock(video.currentTime) + length));
+}
+
+function paused(pausing) {
+    var video = film();
+    if (pausing) {
+        video.pause();
+    } else {
+        video.play();
+    }
+}
+
+function seekBy(seconds) {
+    var video = film();
+    var target = Math.max(0, video.currentTime + seconds);
+    var ranges = play.buffer ? play.buffer.buffered : null;
+    var at;
+    if (play.length_s === null) {
+        return;
+    }
+    target = Math.min(target, play.length_s);
+    for (at = 0; ranges && at < ranges.length; at += 1) {
+        if (target >= ranges.start(at) && target < ranges.end(at) - 1) {
+            video.currentTime = target;
+            return;
+        }
+    }
+    play.seeking = true;
+    play.channel.send(VERSION + "&seek=" + Math.floor(target * 1000));
+}
+
+function keyed(event) {
+    var code = event.keyCode;
+    var video = film();
+    if (play.over) {
+        return;
+    }
+    if (code === KEY_ENTER || code === KEY_SPACE) {
+        paused(!video.paused);
+    } else if (code === KEY_LEFT) {
+        seekBy(-SEEK_S);
+    } else if (code === KEY_RIGHT) {
+        seekBy(SEEK_S);
+    } else {
+        return;
+    }
+    event.preventDefault();
+}
+
+function take(left) {
+    if (play.over) {
+        return;
+    }
+    if (left === 0) {
+        say("The desk did not answer.");
+        return;
+    }
+    takeText(function (text) {
+        if (text === DESK_HELLO) {
+            say("The desk answered.");
+            return;
+        }
+        if (text && fields(text) && fields(text).play !== undefined) {
+            heardFromDesk(text);
+            takeForPlay();
+            return;
+        }
+        window.setTimeout(function () {
+            take(left - 1);
+        }, TAKE_EVERY_MS);
+    });
+}
+
+function greet() {
+    sendText(PAGE_HELLO, function (sent) {
+        if (!sent) {
+            say("The desk did not answer.");
+            return;
+        }
+        take(TAKES);
+    });
+}
+
+function send(says) {
+    var parts = [VERSION];
+    var at;
+    if (!window.XMLHttpRequest) {
+        return;
+    }
+    for (at = 0; at < CHECKS.length; at += 1) {
+        parts.push(CHECKS[at] + "=" + (says[CHECKS[at]] ? "yes" : "no"));
+    }
+    ask(CHECK_PATH + parts.join("&"), function (text) {
+        if (text === HEARD_WITH_DESK) {
+            greet();
+        }
+    });
+}
+
+function castHeard(event) {
+    var text = event.data;
+    if (typeof text !== "string" || text.length > TEXT_BYTES || !PRINTABLE.test(text)) {
+        return;
+    }
+    if (caster.sender === null) {
+        if (text !== HEARD_WITH_DESK || typeof event.senderId !== "string") {
+            return;
+        }
+        caster.sender = event.senderId;
+        return greet();
+    }
+    if (event.senderId !== caster.sender || caster.held.length >= CAST_HELD) {
+        return;
+    }
+    caster.held.push(text);
+}
+
+function castLeft(event) {
+    if (event.senderId !== caster.sender || play.over) {
+        return;
+    }
+    caster.held = [];
+    if (play.channel && play.channel.readyState === "open") {
+        return;
+    }
+    endWith(SAYS.sender_left);
+}
+
+function refused() {
+    return null;
+}
+
+function refuseMedia(framework) {
+    var player = caster.context.getPlayerManager();
+    var at;
+    for (at = 0; at < MEDIA_REQUESTS.length; at += 1) {
+        player.setMessageInterceptor(framework.messages.MessageType[MEDIA_REQUESTS[at]], refused);
+    }
+    player.setSupportedMediaCommands(0);
+}
+
+function startCast() {
+    var framework = window.cast && window.cast.framework;
+    var options;
+    var namespaces = {};
+    if (!framework) {
+        return tell(SAYS.no_cast);
+    }
+    options = new framework.CastReceiverOptions();
+    namespaces[NAMESPACE] = framework.system.MessageType.STRING;
+    options.customNamespaces = namespaces;
+    options.skipPlayersLoad = true;
+    options.disableIdleTimeout = true;
+    caster.context = framework.CastReceiverContext.getInstance();
+    caster.context.addCustomMessageListener(NAMESPACE, castHeard);
+    caster.context.addEventListener(framework.system.EventType.SENDER_DISCONNECTED, castLeft);
+    refuseMedia(framework);
+    caster.context.start(options);
+    say(SAYS.waiting);
+}
+
+function loadCast() {
+    var script = document.createElement("script");
+    script.onload = startCast;
+    script.onerror = function () {
+        tell(SAYS.no_cast);
+    };
+    script.src = CAST_SDK;
+    document.head.appendChild(script);
+}
+
+function castStart() {
+    return window.location.protocol === CAST_PROTOCOL && !CODE_PATH.test(window.location.pathname);
+}
+
+var says = checked();
+show(says);
+if (castStart()) {
+    loadCast();
+} else {
+    send(says);
+}
+</script>
 </body>
 </html>
