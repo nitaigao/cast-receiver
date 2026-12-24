@@ -67,6 +67,8 @@ var TAKES = 30;
 var PLAY_TAKE_EVERY_MS = 500;
 var SEND_PACE_MS = 250;
 var CONNECT_MS = 60000;
+var PLAY_WAIT_MS = 60000;
+var ENDED_SHOWN_MS = 5000;
 var STATUS_EVERY_MS = 1000;
 var SDP_PART = 1024;
 var SDP_PARTS = 8;
@@ -342,6 +344,9 @@ function endWith(words) {
         play.ticking = null;
     }
     tell(words);
+    if (caster.context !== null) {
+        window.setTimeout(leave, ENDED_SHOWN_MS);
+    }
 }
 
 function unplayable() {
@@ -950,6 +955,16 @@ function castLeft(event) {
     endWith(SAYS.sender_left);
 }
 
+function leave() {
+    caster.context.stop();
+}
+
+function leaveWithoutPlay() {
+    if (!play.over && play.peer === null) {
+        leave();
+    }
+}
+
 function refused() {
     return null;
 }
@@ -980,6 +995,7 @@ function startCast() {
     caster.context.addEventListener(framework.system.EventType.SENDER_DISCONNECTED, castLeft);
     refuseMedia(framework);
     caster.context.start(options);
+    window.setTimeout(leaveWithoutPlay, PLAY_WAIT_MS);
     say(SAYS.waiting);
 }
 
